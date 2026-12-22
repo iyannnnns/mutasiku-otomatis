@@ -1,0 +1,28 @@
+name: Auto Cek Pembayaran Karuhun
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: npm install
+      - name: Run Polling
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          KARUHUN_API_KEY: ${{ secrets.KARUHUN_API_KEY }}
+          KIOSMITU_SECRET_KEY: ${{ secrets.KIOSMITU_SECRET_KEY }}
+          KIOSMITU_PUBLIC_KEY: ${{ secrets.KIOSMITU_PUBLIC_KEY }}
+          KIOSMITU_BASE_URL: ${{ secrets.KIOSMITU_BASE_URL }}
+          KIOSMITU_ENDPOINT_BELI: ${{ secrets.KIOSMITU_ENDPOINT_BELI }}
+          KIOSMITU_ENDPOINT_SYNC: ${{ secrets.KIOSMITU_ENDPOINT_SYNC }}
+        run: node poll.js
