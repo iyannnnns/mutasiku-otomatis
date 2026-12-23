@@ -27,7 +27,7 @@ async function poll() {
   const { data: orders, error } = await supabase
     .from('orders')
     .select('*')
-    .eq('status', 'PENDING');
+    .ilike('status', 'pending');
 
   if (error) {
     console.error('DB Error:', error);
