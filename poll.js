@@ -37,7 +37,7 @@ async function poll() {
   console.log('Total PENDING:', orders.length);
 
   for (const order of orders) {
-    console.log(`Cek ${order.id} | trx=${order.transaction_id} | Rp${order.amount}`);
+    console.log('Cek ' + order.id + ' | trx=' + order.transaction_id + ' | Rp' + order.amount);
 
     if (!order.transaction_id) {
       console.log('  Skip: transaction_id kosong');
@@ -50,20 +50,20 @@ async function poll() {
 
     let paymentStatus = 'unknown';
     try {
-      if (result?.result?.content?.[0]?.text) {
+      if (result && result.result && result.result.content && result.result.content[0] && result.result.content[0].text) {
         const inner = JSON.parse(result.result.content[0].text);
         paymentStatus = (inner.status || inner.payment_status || inner.state || 'unknown').toLowerCase();
-      } else if (result?.result?.status) {
+      } else if (result && result.result && result.result.status) {
         paymentStatus = String(result.result.status).toLowerCase();
       }
     } catch (e) {
-      console.log('  Parse error:', e.message);
+      console.log('  Parse error: ' + e.message);
     }
 
-    console.log(`  Status Karuhun: ${paymentStatus}`);
+    console.log('  Status Karuhun: ' + paymentStatus);
 
-    if (['paid', 'lunas', 'settlement', 'success', 'completed'].includes(paymentStatus)) {
-      console.log(`  LUNAS! Update Supabase -> PAID`);
+    if (['paid', 'lunas', 'settlement', 'success', 'completed'].indexOf(paymentStatus) !== -1) {
+      console.log('  LUNAS! Update Supabase -> PAID');
       await supabase
         .from('orders')
         .update({ status: 'PAID', paid_at: new Date().toISOString() })
