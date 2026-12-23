@@ -1,8 +1,16 @@
 import { createClient } from '@supabase/supabase-js';
+import crypto from 'crypto';
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 const KARUHUN_KEY = process.env.KARUHUN_API_KEY;
 const MCP_URL = 'https://kqris.web.id/mcp';
+
+// ===== KIOSMITU =====
+const KIOS_SECRET = process.env.KIOSMITU_SECRET_KEY;
+const KIOS_PUBLIC = process.env.KIOSMITU_PUBLIC_KEY;
+const KIOS_BASE   = process.env.KIOSMITU_BASE_URL;
+const KIOS_BELI   = process.env.KIOSMITU_ENDPOINT_BELI || 'api/v1/api/beli2';
+const KIOS_SYNC   = process.env.KIOSMITU_ENDPOINT_SYNC || 'api/v1/api/sync';
 
 async function callKaruhun(tool, args) {
   const res = await fetch(MCP_URL, {
@@ -12,31 +20,96 @@ async function callKaruhun(tool, args) {
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
       params: { name: tool, arguments: args }
     })
   });
   return await res.json();
 }
 
-async function poll() {
-  console.log('Mulai cek pembayaran...');
+// ===== KIOSMITU REQUEST =====
+async function kiosRequest(endpoint, method, payload, useSignature = false) {
+  const headers = {
+    'Authorization': `Bearer ${KIOS_SECRET}`,
+    'Accept': 'application/json',
+    'Content-Type': 'application/json'
+  };
+  if (useSignature) {
+    const nonce = String(Math.floor(Date.now() / 1000));
+    const nonceHash = crypto.createHash('sha256').update(nonce + ':' + KIOS_PUBLIC).digest('hex');
+    headers['X-Nonce'] = nonce;
+    headers['X-Nonce-Hash'] = nonceHash;
+  }
+  let url = KIOS_BASE.replace(/\/+$/, '') + '/' + endpoint.replace(/^\/+/, '');
+  let opts = { method, headers };
+  if (method === 'GET' && payload && Object.keys(payload).length) {
+    url += '?' + new URLSearchParams(payload).toString();
+  } else if (method !== 'GET') {
+    opts.body = JSON.stringify(payload || {});
+  }
+  const res = await fetch(url, opts);
+  const text = await res.text();
+  try { return JSON.parse(text); }
+  catch { return { status: false, message: 'Invalid JSON', raw: text, http_code: res.status }; }
+}
 
+let denomIndexCache = null;
+
+async function getDenomIndex() {
+  if (denomIndexCache) return denomIndexCache;
+  const res = await kiosRequest(KIOS_SYNC, 'POST', {}, true);
+  const denoms = res?.data?.denoms || [];
+  const index = {};
+  for (const d of denoms) {
+    if (!d.id) continue;
+    if (d.mitu_code) index[String(d.mitu_code).toLowerCase()] = d.id;
+    if (d.itemku_code) index[String(d.itemku_code).toLowerCase()] = d.id;
+    if (d.name && d.game_id) index[`${String(d.name).toLowerCase()}|game:${d.game_id}`] = d.id;
+  }
+  denomIndexCache = index;
+  return index;
+}
+
+async function resolveDenomId(serviceCode, gameId = null) {
+  const code = String(serviceCode).trim();
+  if (/^\d+$/.test(code)) return parseInt(code, 10);
+  const idx = await getDenomIndex();
+  const needle = code.toLowerCase();
+  if (idx[needle]) return idx[needle];
+  if (gameId && idx[`${needle}|game:${gameId}`]) return idx[`${needle}|game:${gameId}`];
+  for (const [k, v] of Object.entries(idx)) {
+    if (k.includes(needle) || needle.includes(k)) return v;
+  }
+  return null;
+}
+
+async function kirimKeKiosMitu(order) {
+  const denomId = await resolveDenomId(order.product, order.game_id || null);
+  if (!denomId) return { status: false, message: `Denom tidak ditemukan: ${order.product}` };
+
+  const payload = {
+    denom_id: denomId,
+    quantity: 1,
+    target_id: order.customer_contact,
+    ref_id: order.id
+  };
+  if (order.server_id) payload.server_id = order.server_id;
+
+  return await kiosRequest(KIOS_BELI, 'POST', payload, true);
+}
+
+// ============ PROSES 1: CEK PEMBAYARAN ============
+async function pollPayments() {
+  console.log('Cek pembayaran PENDING...');
   const { data: orders, error } = await supabase
     .from('orders')
     .select('*')
     .ilike('status', 'pending');
-
-  if (error) {
-    console.error('DB Error:', error);
-    return;
-  }
+  if (error) return console.error('DB Error:', error);
 
   console.log('Total PENDING:', orders.length);
 
-  for (const order of orders) {
+  for (const order of orders || []) {
     console.log('Cek ' + order.id + ' | trx=' + order.transaction_id + ' | Rp' + order.amount);
 
     if (!order.transaction_id) {
@@ -76,8 +149,43 @@ async function poll() {
         .eq('id', order.id);
     }
   }
+}
 
+// ============ PROSES 2: KIRIM KE KIOSMITU ============
+async function processPaidOrders() {
+  console.log('Proses order PAID -> KiosMitu...');
+  const { data: orders, error } = await supabase
+    .from('orders')
+    .select('*')
+    .ilike('status', 'paid');
+  if (error) return console.error('DB Error:', error);
+
+  console.log('Total PAID:', orders.length);
+
+  for (const order of orders || []) {
+    console.log('Kirim ' + order.id + ': ' + order.product + ' -> ' + order.customer_contact);
+    try {
+      const kiosRes = await kirimKeKiosMitu(order);
+      console.log('  KiosMitu respons:', JSON.stringify(kiosRes).slice(0, 200));
+
+      if (kiosRes.status === 'success' || kiosRes.status === true) {
+        await supabase.from('orders')
+          .update({ status: 'PROCESSED' })
+          .eq('id', order.id);
+        console.log('  PROCESSED: ' + order.id);
+      } else {
+        console.log('  GAGAL: ' + (kiosRes.message || 'unknown'));
+      }
+    } catch (err) {
+      console.error('  Exception: ' + err.message);
+    }
+  }
+}
+
+async function main() {
+  await pollPayments();
+  await processPaidOrders();
   console.log('Selesai.');
 }
 
-poll().catch(console.error);
+main().catch(console.error);
