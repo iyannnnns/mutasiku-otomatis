@@ -1,13 +1,14 @@
 name: Auto Cek Pembayaran Karuhun
 
 on:
-  schedule:
-    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 jobs:
   poll:
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,3 +27,38 @@ jobs:
           KIOSMITU_ENDPOINT_BELI: ${{ secrets.KIOSMITU_ENDPOINT_BELI }}
           KIOSMITU_ENDPOINT_SYNC: ${{ secrets.KIOSMITU_ENDPOINT_SYNC }}
         run: node poll.js
+
+  cleanup:
+    runs-on: ubuntu-latest
+    needs: poll
+    permissions:
+      actions: write
+    steps:
+      - name: Hapus run lama
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const maxKeep = 100;
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'poll.yml',
+              per_page: 100,
+            });
+            if (data.total_count <= maxKeep) {
+              console.log('Total runs <= ' + maxKeep + ', skip cleanup');
+              return;
+            }
+            const toDelete = data.workflow_runs.slice(maxKeep);
+            for (const run of toDelete) {
+              try {
+                await github.rest.actions.deleteWorkflowRun({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  run_id: run.id,
+                });
+                console.log('Deleted #' + run.run_number);
+              } catch (e) {
+                console.log('Gagal #' + run.run_number + ': ' + e.message);
+              }
+            }
