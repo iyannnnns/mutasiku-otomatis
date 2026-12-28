@@ -3,6 +3,10 @@ name: Auto Cek Pembayaran Karuhun
 on:
   workflow_dispatch:
 
+concurrency:
+  group: poll-mutasiku
+  cancel-in-progress: false
+
 jobs:
   poll:
     runs-on: ubuntu-latest
@@ -34,31 +38,38 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Hapus run lama
+      - name: Hapus semua run lama
         uses: actions/github-script@v7
         with:
           script: |
-            const maxKeep = 100;
-            const { data } = await github.rest.actions.listWorkflowRuns({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              workflow_id: 'poll.yml',
-              per_page: 100,
-            });
-            if (data.total_count <= maxKeep) {
-              console.log('Total runs <= ' + maxKeep + ', skip cleanup');
-              return;
-            }
-            const toDelete = data.workflow_runs.slice(maxKeep);
-            for (const run of toDelete) {
-              try {
-                await github.rest.actions.deleteWorkflowRun({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  run_id: run.id,
-                });
-                console.log('Deleted #' + run.run_number);
-              } catch (e) {
-                console.log('Gagal #' + run.run_number + ': ' + e.message);
+            const maxKeep = 5;
+            let deleted = 0;
+            for (let iter = 0; iter < 30; iter++) {
+              const { data } = await github.rest.actions.listWorkflowRuns({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: 'poll.yml',
+                per_page: 100,
+              });
+              console.log('Iter ' + iter + ' — Total: ' + data.total_count);
+              if (data.total_count <= maxKeep) {
+                console.log('Total <= ' + maxKeep + ', selesai');
+                break;
               }
+              const toDelete = data.workflow_runs.slice(maxKeep);
+              if (toDelete.length === 0) break;
+              for (const run of toDelete) {
+                try {
+                  await github.rest.actions.deleteWorkflowRun({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    run_id: run.id,
+                  });
+                  deleted++;
+                } catch (e) {
+                  console.log('Gagal #' + run.run_number + ': ' + e.message);
+                }
+              }
+              console.log('Dihapus ' + deleted + ' run');
             }
+            console.log('Total dihapus: ' + deleted);
