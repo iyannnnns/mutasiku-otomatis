@@ -3,13 +3,12 @@ name: Auto Cek Pembayaran Karuhun
 on:
   workflow_dispatch:
 
-concurrency:
-  group: poll-mutasiku
-  cancel-in-progress: false
-
 jobs:
   poll:
     runs-on: ubuntu-latest
+    concurrency:
+      group: poll-mutasiku
+      cancel-in-progress: false
     permissions:
       actions: write
       contents: read
@@ -35,6 +34,9 @@ jobs:
   cleanup:
     runs-on: ubuntu-latest
     needs: poll
+    concurrency:
+      group: cleanup-mutasiku
+      cancel-in-progress: false
     permissions:
       actions: write
     steps:
