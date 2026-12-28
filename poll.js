@@ -182,9 +182,72 @@ async function processPaidOrders() {
   }
 }
 
+// ============ PROSES 3: CEK AKTIVASI MITRA ============
+async function pollAktivasi() {
+  console.log('Cek aktivasi mitra PENDING...');
+  const { data, error } = await supabase
+    .from('transaksi_aktivasi')
+    .select('*')
+    .ilike('status', 'pending');
+  if (error) return console.error('DB Error:', error);
+
+  console.log('Total aktivasi PENDING:', data.length);
+
+  for (const trx of data || []) {
+    if (!trx.transaction_id) {
+      console.log('  Skip: transaction_id kosong');
+      continue;
+    }
+
+    console.log('Cek aktivasi ' + trx.id + ' | trx=' + trx.transaction_id);
+
+    const result = await callKaruhun('check_payment', {
+      token: trx.transaction_id
+    });
+
+    let paymentStatus = 'unknown';
+    try {
+      if (result && result.result && result.result.content && result.result.content[0] && result.result.content[0].text) {
+        const inner = JSON.parse(result.result.content[0].text);
+        paymentStatus = (inner.status || inner.payment_status || inner.state || 'unknown').toLowerCase();
+      } else if (result && result.result && result.result.status) {
+        paymentStatus = String(result.result.status).toLowerCase();
+      }
+    } catch (e) {
+      console.log('  Parse error: ' + e.message);
+    }
+
+    console.log('  Status Karuhun: ' + paymentStatus);
+
+    if (['paid', 'lunas', 'settlement', 'success', 'completed'].indexOf(paymentStatus) !== -1) {
+      console.log('  LUNAS! Update aktivasi -> PAID');
+
+      await supabase.from('transaksi_aktivasi')
+        .update({ status: 'PAID', paid_at: new Date().toISOString() })
+        .eq('id', trx.id);
+
+      await supabase.from('mitra')
+        .update({ status_aktivasi: 'ACTIVE', aktivasi_dibayar_at: new Date().toISOString() })
+        .eq('user_id', trx.mitra_id);
+
+      await supabase.from('users')
+        .update({ status: 'active' })
+        .eq('user_id', trx.mitra_id);
+
+      console.log('  Mitra AKTIF: ' + trx.mitra_id);
+    } else if (['expired', 'cancelled', 'canceled', 'failed', 'gagal'].indexOf(paymentStatus) !== -1) {
+      console.log('  EXPIRED! Update aktivasi -> EXPIRED');
+      await supabase.from('transaksi_aktivasi')
+        .update({ status: 'EXPIRED' })
+        .eq('id', trx.id);
+    }
+  }
+}
+
 async function main() {
   await pollPayments();
   await processPaidOrders();
+  await pollAktivasi();
   console.log('Selesai.');
 }
 
