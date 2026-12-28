@@ -40,12 +40,12 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Hapus semua run lama
+      - name: Hapus semua run lama (parallel)
         uses: actions/github-script@v7
         with:
           script: |
-            const maxKeep = 5;
-            let deleted = 0;
+            const maxKeep = 50;
+            let totalDeleted = 0;
             for (let iter = 0; iter < 30; iter++) {
               const { data } = await github.rest.actions.listWorkflowRuns({
                 owner: context.repo.owner,
@@ -60,18 +60,22 @@ jobs:
               }
               const toDelete = data.workflow_runs.slice(maxKeep);
               if (toDelete.length === 0) break;
-              for (const run of toDelete) {
-                try {
-                  await github.rest.actions.deleteWorkflowRun({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    run_id: run.id,
-                  });
-                  deleted++;
-                } catch (e) {
-                  console.log('Gagal #' + run.run_number + ': ' + e.message);
-                }
+
+              for (let i = 0; i < toDelete.length; i += 10) {
+                const batch = toDelete.slice(i, i + 10);
+                await Promise.all(batch.map(async (run) => {
+                  try {
+                    await github.rest.actions.deleteWorkflowRun({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      run_id: run.id,
+                    });
+                    totalDeleted++;
+                  } catch (e) {
+                    console.log('Gagal #' + run.run_number + ': ' + e.message);
+                  }
+                }));
               }
-              console.log('Dihapus ' + deleted + ' run');
+              console.log('Dihapus ' + totalDeleted + ' run');
             }
-            console.log('Total dihapus: ' + deleted);
+            console.log('Total dihapus: ' + totalDeleted);
