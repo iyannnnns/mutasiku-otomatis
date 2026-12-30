@@ -26,7 +26,6 @@ jobs:
           KARUHUN_API_KEY: ${{ secrets.KARUHUN_API_KEY }}
           KIOSMITU_SECRET_KEY: ${{ secrets.KIOSMITU_SECRET_KEY }}
           KIOSMITU_PUBLIC_KEY: ${{ secrets.KIOSMITU_PUBLIC_KEY }}
-          KIOSMITU_BASE_URL: ${{ secrets.KIOSMITU_BASE_URL }}
           KIOSMITU_ENDPOINT_BELI: ${{ secrets.KIOSMITU_ENDPOINT_BELI }}
           KIOSMITU_ENDPOINT_SYNC: ${{ secrets.KIOSMITU_ENDPOINT_SYNC }}
         run: node poll.js
