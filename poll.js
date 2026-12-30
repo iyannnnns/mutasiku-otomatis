@@ -27,12 +27,16 @@ async function callKaruhun(tool, args) {
   return await res.json();
 }
 
-// ===== KIOSMITU REQUEST =====
+// ===== KIOSMITU REQUEST (DIPERBAIKI: header browser + debug log) =====
 async function kiosRequest(endpoint, method, payload, useSignature = false) {
   const headers = {
     'Authorization': `Bearer ${KIOS_SECRET}`,
-    'Accept': 'application/json',
-    'Content-Type': 'application/json'
+    'Accept': 'application/json, text/plain, */*',
+    'Accept-Language': 'id-ID,id;q=0.9,en;q=0.8',
+    'Content-Type': 'application/json',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Referer': 'https://kiosmitu.com/',
+    'Origin': 'https://kiosmitu.com'
   };
   if (useSignature) {
     const nonce = String(Math.floor(Date.now() / 1000));
@@ -47,6 +51,9 @@ async function kiosRequest(endpoint, method, payload, useSignature = false) {
   } else if (method !== 'GET') {
     opts.body = JSON.stringify(payload || {});
   }
+
+  console.log('  [DEBUG] ' + method + ' ' + url);
+
   const res = await fetch(url, opts);
   const text = await res.text();
   try { return JSON.parse(text); }
@@ -83,9 +90,9 @@ async function resolveDenomId(serviceCode, gameId = null) {
   return null;
 }
 
-// ============ ✅ DIPERBAIKI: PAKAI order.sku (denom_id KiosMitu) ============
+// ============ PAKAI order.sku (denom_id KiosMitu) ============
 async function kirimKeKiosMitu(order) {
-  const code = order.sku || order.product;  // ✅ pakai sku (denom_id), fallback product
+  const code = order.sku || order.product;  // pakai sku (denom_id), fallback product
   const denomId = await resolveDenomId(code, order.game_id || null);
   if (!denomId) return { status: false, message: `Denom tidak ditemukan: ${code}` };
 
@@ -153,7 +160,7 @@ async function pollPayments() {
   }
 }
 
-// ============ ✅ PROSES 2: KIRIM KE KIOSMITU ============
+// ============ PROSES 2: KIRIM KE KIOSMITU ============
 async function processPaidOrders() {
   console.log('Proses order PAID -> KiosMitu...');
   const { data: orders, error } = await supabase
@@ -165,7 +172,7 @@ async function processPaidOrders() {
   console.log('Total PAID:', orders.length);
 
   for (const order of orders || []) {
-    const code = order.sku || order.product;  // ✅ log juga sku
+    const code = order.sku || order.product;  // log juga sku
     console.log('Kirim ' + order.id + ': ' + code + ' -> ' + order.customer_contact);
     try {
       const kiosRes = await kirimKeKiosMitu(order);
