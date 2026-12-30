@@ -28,6 +28,7 @@ jobs:
           KIOSMITU_PUBLIC_KEY: ${{ secrets.KIOSMITU_PUBLIC_KEY }}
           KIOSMITU_ENDPOINT_BELI: ${{ secrets.KIOSMITU_ENDPOINT_BELI }}
           KIOSMITU_ENDPOINT_SYNC: ${{ secrets.KIOSMITU_ENDPOINT_SYNC }}
+          SCRAPER_API_KEY: ${{ secrets.SCRAPER_API_KEY }}
         run: node poll.js
 
   cleanup:
