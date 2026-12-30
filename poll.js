@@ -1,40 +1,19 @@
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
-import { fetch as undiciFetch, ProxyAgent } from 'undici';
 
-// ===== PROXY WEBSHARE =====
-const PROXY_USER = 'azwczdqz';
-const PROXY_PASS = 'q9p1t51a08xn';
-const PROXY_HOST = 'p.webshare.io';
-const PROXY_PORT = '80';
-
-const PROXY_URL = `http://${PROXY_USER}:${PROXY_PASS}@${PROXY_HOST}:${PROXY_PORT}`;
-const proxyAgent = new ProxyAgent(PROXY_URL);
-console.log('Proxy aktif: http://***:***@' + PROXY_HOST + ':' + PROXY_PORT);
-
-// ===== ENV =====
-const supabase = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_KEY,
-  {
-    global: {
-      fetch: (url, options = {}) => undiciFetch(url, { ...options, dispatcher: proxyAgent })
-    }
-  }
-);
-
+const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 const KARUHUN_KEY = process.env.KARUHUN_API_KEY;
 const MCP_URL = 'https://kqris.web.id/mcp';
 
-// ===== KIOSMITU =====
+// ===== KIOSMITU (LEWAT WORKER, TANPA PROXY) =====
 const KIOS_SECRET = process.env.KIOSMITU_SECRET_KEY;
 const KIOS_PUBLIC = process.env.KIOSMITU_PUBLIC_KEY;
-const KIOS_BASE   = 'https://kiosmitu.com/api/v1';
+const KIOS_BASE   = process.env.KIOSMITU_BASE_URL; // = https://yellow-cell-3123.kiosmitu-proxy.workers.dev/api/v1
 const KIOS_BELI   = process.env.KIOSMITU_ENDPOINT_BELI || 'api/beli2';
 const KIOS_SYNC   = process.env.KIOSMITU_ENDPOINT_SYNC || 'sync-data';
 
 async function callKaruhun(tool, args) {
-  const res = await undiciFetch(MCP_URL, {
+  const res = await fetch(MCP_URL, {
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${KARUHUN_KEY}`,
@@ -43,8 +22,7 @@ async function callKaruhun(tool, args) {
     body: JSON.stringify({
       jsonrpc: '2.0', id: 1, method: 'tools/call',
       params: { name: tool, arguments: args }
-    }),
-    dispatcher: proxyAgent
+    })
   });
   return await res.json();
 }
@@ -66,7 +44,7 @@ async function kiosRequest(endpoint, method, payload, useSignature = false) {
     headers['X-Nonce-Hash'] = nonceHash;
   }
   let url = KIOS_BASE.replace(/\/+$/, '') + '/' + endpoint.replace(/^\/+/, '');
-  let opts = { method, headers, dispatcher: proxyAgent };
+  let opts = { method, headers };
   if (method === 'GET' && payload && Object.keys(payload).length) {
     url += '?' + new URLSearchParams(payload).toString();
   } else if (method !== 'GET') {
@@ -75,7 +53,7 @@ async function kiosRequest(endpoint, method, payload, useSignature = false) {
 
   console.log('  [DEBUG] ' + method + ' ' + url);
 
-  const res = await undiciFetch(url, opts);
+  const res = await fetch(url, opts);
   const text = await res.text();
   try { return JSON.parse(text); }
   catch { return { status: false, message: 'Invalid JSON', raw: text, http_code: res.status }; }
@@ -127,7 +105,6 @@ async function kirimKeKiosMitu(order) {
   return await kiosRequest(KIOS_BELI, 'POST', payload, true);
 }
 
-// ============ PROSES 1: CEK PEMBAYARAN ============
 async function pollPayments() {
   console.log('Cek pembayaran PENDING...');
   const { data: orders, error } = await supabase
@@ -140,47 +117,33 @@ async function pollPayments() {
 
   for (const order of orders || []) {
     console.log('Cek ' + order.id + ' | trx=' + order.transaction_id + ' | Rp' + order.amount);
-
     if (!order.transaction_id) {
       console.log('  Skip: transaction_id kosong');
       continue;
     }
-
-    const result = await callKaruhun('check_payment', {
-      token: order.transaction_id
-    });
-
+    const result = await callKaruhun('check_payment', { token: order.transaction_id });
     let paymentStatus = 'unknown';
     try {
-      if (result && result.result && result.result.content && result.result.content[0] && result.result.content[0].text) {
+      if (result?.result?.content?.[0]?.text) {
         const inner = JSON.parse(result.result.content[0].text);
         paymentStatus = (inner.status || inner.payment_status || inner.state || 'unknown').toLowerCase();
-      } else if (result && result.result && result.result.status) {
+      } else if (result?.result?.status) {
         paymentStatus = String(result.result.status).toLowerCase();
       }
     } catch (e) {
       console.log('  Parse error: ' + e.message);
     }
-
     console.log('  Status Karuhun: ' + paymentStatus);
-
-    if (['paid', 'lunas', 'settlement', 'success', 'completed'].indexOf(paymentStatus) !== -1) {
+    if (['paid', 'lunas', 'settlement', 'success', 'completed'].includes(paymentStatus)) {
       console.log('  LUNAS! Update Supabase -> PAID');
-      await supabase
-        .from('orders')
-        .update({ status: 'PAID', paid_at: new Date().toISOString() })
-        .eq('id', order.id);
-    } else if (['expired', 'cancelled', 'canceled', 'failed', 'gagal'].indexOf(paymentStatus) !== -1) {
+      await supabase.from('orders').update({ status: 'PAID', paid_at: new Date().toISOString() }).eq('id', order.id);
+    } else if (['expired', 'cancelled', 'canceled', 'failed', 'gagal'].includes(paymentStatus)) {
       console.log('  EXPIRED! Update Supabase -> EXPIRED');
-      await supabase
-        .from('orders')
-        .update({ status: 'EXPIRED' })
-        .eq('id', order.id);
+      await supabase.from('orders').update({ status: 'EXPIRED' }).eq('id', order.id);
     }
   }
 }
 
-// ============ PROSES 2: KIRIM KE KIOSMITU ============
 async function processPaidOrders() {
   console.log('Proses order PAID -> KiosMitu...');
   const { data: orders, error } = await supabase
@@ -197,11 +160,8 @@ async function processPaidOrders() {
     try {
       const kiosRes = await kirimKeKiosMitu(order);
       console.log('  KiosMitu respons:', JSON.stringify(kiosRes).slice(0, 200));
-
       if (kiosRes.status === 'success' || kiosRes.status === true) {
-        await supabase.from('orders')
-          .update({ status: 'PROCESSED' })
-          .eq('id', order.id);
+        await supabase.from('orders').update({ status: 'PROCESSED' }).eq('id', order.id);
         console.log('  PROCESSED: ' + order.id);
       } else {
         console.log('  GAGAL: ' + (kiosRes.message || 'unknown'));
@@ -212,7 +172,6 @@ async function processPaidOrders() {
   }
 }
 
-// ============ PROSES 3: CEK AKTIVASI MITRA (PENDAFTARAN MITRA) ============
 async function pollAktivasi() {
   console.log('Cek aktivasi mitra PENDING...');
   const { data, error } = await supabase
@@ -228,48 +187,29 @@ async function pollAktivasi() {
       console.log('  Skip: transaction_id kosong');
       continue;
     }
-
     console.log('Cek aktivasi ' + trx.id + ' | trx=' + trx.transaction_id);
-
-    const result = await callKaruhun('check_payment', {
-      token: trx.transaction_id
-    });
-
+    const result = await callKaruhun('check_payment', { token: trx.transaction_id });
     let paymentStatus = 'unknown';
     try {
-      if (result && result.result && result.result.content && result.result.content[0] && result.result.content[0].text) {
+      if (result?.result?.content?.[0]?.text) {
         const inner = JSON.parse(result.result.content[0].text);
         paymentStatus = (inner.status || inner.payment_status || inner.state || 'unknown').toLowerCase();
-      } else if (result && result.result && result.result.status) {
+      } else if (result?.result?.status) {
         paymentStatus = String(result.result.status).toLowerCase();
       }
     } catch (e) {
       console.log('  Parse error: ' + e.message);
     }
-
     console.log('  Status Karuhun: ' + paymentStatus);
-
-    if (['paid', 'lunas', 'settlement', 'success', 'completed'].indexOf(paymentStatus) !== -1) {
+    if (['paid', 'lunas', 'settlement', 'success', 'completed'].includes(paymentStatus)) {
       console.log('  LUNAS! Update aktivasi -> PAID');
-
-      await supabase.from('transaksi_aktivasi')
-        .update({ status: 'PAID', paid_at: new Date().toISOString() })
-        .eq('id', trx.id);
-
-      await supabase.from('mitra')
-        .update({ status_aktivasi: 'ACTIVE', aktivasi_dibayar_at: new Date().toISOString() })
-        .eq('user_id', trx.mitra_id);
-
-      await supabase.from('users')
-        .update({ status: 'active' })
-        .eq('user_id', trx.mitra_id);
-
+      await supabase.from('transaksi_aktivasi').update({ status: 'PAID', paid_at: new Date().toISOString() }).eq('id', trx.id);
+      await supabase.from('mitra').update({ status_aktivasi: 'ACTIVE', aktivasi_dibayar_at: new Date().toISOString() }).eq('user_id', trx.mitra_id);
+      await supabase.from('users').update({ status: 'active' }).eq('user_id', trx.mitra_id);
       console.log('  Mitra AKTIF: ' + trx.mitra_id);
-    } else if (['expired', 'cancelled', 'canceled', 'failed', 'gagal'].indexOf(paymentStatus) !== -1) {
+    } else if (['expired', 'cancelled', 'canceled', 'failed', 'gagal'].includes(paymentStatus)) {
       console.log('  EXPIRED! Update aktivasi -> EXPIRED');
-      await supabase.from('transaksi_aktivasi')
-        .update({ status: 'EXPIRED' })
-        .eq('id', trx.id);
+      await supabase.from('transaksi_aktivasi').update({ status: 'EXPIRED' }).eq('id', trx.id);
     }
   }
 }
