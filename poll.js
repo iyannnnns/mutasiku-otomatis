@@ -1,14 +1,26 @@
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
+import { ProxyAgent, setGlobalDispatcher } from 'undici';
 
+// ===== PROXY WEBSHARE (LANGSUNG) =====
+const PROXY_USER = 'azwczdqz';
+const PROXY_PASS = 'q9p1t51a08xn';
+const PROXY_HOST = 'p.webshare.io';
+const PROXY_PORT = '80'; // ganti kalau di Proxy List port-nya beda (misal 8080)
+
+const PROXY_URL = `http://${PROXY_USER}:${PROXY_PASS}@${PROXY_HOST}:${PROXY_PORT}`;
+setGlobalDispatcher(new ProxyAgent(PROXY_URL));
+console.log('Proxy aktif: http://***:***@' + PROXY_HOST + ':' + PROXY_PORT);
+
+// ===== ENV =====
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 const KARUHUN_KEY = process.env.KARUHUN_API_KEY;
 const MCP_URL = 'https://kqris.web.id/mcp';
 
-// ===== KIOSMITU =====
+// ===== KIOSMITU (LANGSUNG KE KIOSMITU, BUKAN WORKER) =====
 const KIOS_SECRET = process.env.KIOSMITU_SECRET_KEY;
 const KIOS_PUBLIC = process.env.KIOSMITU_PUBLIC_KEY;
-const KIOS_BASE   = process.env.KIOSMITU_BASE_URL;
+const KIOS_BASE   = 'https://kiosmitu.com/api/v1';
 const KIOS_BELI   = process.env.KIOSMITU_ENDPOINT_BELI || 'api/beli2';
 const KIOS_SYNC   = process.env.KIOSMITU_ENDPOINT_SYNC || 'sync-data';
 
@@ -27,7 +39,7 @@ async function callKaruhun(tool, args) {
   return await res.json();
 }
 
-// ===== KIOSMITU REQUEST (DIPERBAIKI: header browser + debug log) =====
+// ===== KIOSMITU REQUEST =====
 async function kiosRequest(endpoint, method, payload, useSignature = false) {
   const headers = {
     'Authorization': `Bearer ${KIOS_SECRET}`,
@@ -90,9 +102,8 @@ async function resolveDenomId(serviceCode, gameId = null) {
   return null;
 }
 
-// ============ PAKAI order.sku (denom_id KiosMitu) ============
 async function kirimKeKiosMitu(order) {
-  const code = order.sku || order.product;  // pakai sku (denom_id), fallback product
+  const code = order.sku || order.product;
   const denomId = await resolveDenomId(code, order.game_id || null);
   if (!denomId) return { status: false, message: `Denom tidak ditemukan: ${code}` };
 
@@ -172,7 +183,7 @@ async function processPaidOrders() {
   console.log('Total PAID:', orders.length);
 
   for (const order of orders || []) {
-    const code = order.sku || order.product;  // log juga sku
+    const code = order.sku || order.product;
     console.log('Kirim ' + order.id + ': ' + code + ' -> ' + order.customer_contact);
     try {
       const kiosRes = await kirimKeKiosMitu(order);
