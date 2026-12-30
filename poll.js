@@ -28,22 +28,20 @@ async function callKaruhun(tool, args) {
   return await res.json();
 }
 
-// ===== SCRAPERAPI FETCH =====
+// ===== SCRAPERAPI FETCH (DIPERBAIKI) =====
 async function scraperFetch(targetUrl, method, headers, body) {
   if (!SCRAPER_KEY) throw new Error('SCRAPER_API_KEY belum diset');
 
-  // ScraperAPI menerima parameter url, method, dan header kustom
   const params = new URLSearchParams({
     api_key: SCRAPER_KEY,
     url: targetUrl,
     method: method,
-    keep_headers: 'true'
+    keep_headers: 'true',
+    country_code: 'id',        // ← TAMBAHAN: IP Indonesia
+    render: 'false'            // ← TAMBAHAN: tidak perlu JS render
   });
 
-  const opts = {
-    method: method,
-    headers: headers
-  };
+  const opts = { method: method, headers: headers };
   if (method !== 'GET' && method !== 'HEAD') {
     opts.body = body;
   }
@@ -51,7 +49,10 @@ async function scraperFetch(targetUrl, method, headers, body) {
   const res = await fetch(`https://api.scraperapi.com/?${params}`, opts);
   const text = await res.text();
   try { return JSON.parse(text); }
-  catch { return { status: false, message: 'Invalid JSON', raw: text, http_code: res.status }; }
+  catch {
+    console.log('  [SCRAPER-RAW] status=' + res.status + ' body=' + text.slice(0, 200));
+    return { status: false, message: 'Invalid JSON', raw: text, http_code: res.status };
+  }
 }
 
 async function kiosRequest(endpoint, method, payload, useSignature = false) {
@@ -90,6 +91,7 @@ async function getDenomIndex() {
   if (denomIndexCache) return denomIndexCache;
   const res = await kiosRequest(KIOS_SYNC, 'POST', {}, true);
   const denoms = res?.data?.denoms || [];
+  console.log('  [SYNC] Total denoms dari KiosMitu:', denoms.length);
   const index = {};
   for (const d of denoms) {
     if (!d.id) continue;
