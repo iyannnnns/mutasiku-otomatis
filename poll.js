@@ -6,7 +6,7 @@ import { ProxyAgent, setGlobalDispatcher } from 'undici';
 const PROXY_USER = 'azwczdqz';
 const PROXY_PASS = 'q9p1t51a08xn';
 const PROXY_HOST = 'p.webshare.io';
-const PROXY_PORT = '80'; // ganti jika port di Proxy List berbeda (misal 8080)
+const PROXY_PORT = '80';
 
 const PROXY_URL = `http://${PROXY_USER}:${PROXY_PASS}@${PROXY_HOST}:${PROXY_PORT}`;
 setGlobalDispatcher(new ProxyAgent(PROXY_URL));
@@ -17,7 +17,7 @@ const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SER
 const KARUHUN_KEY = process.env.KARUHUN_API_KEY;
 const MCP_URL = 'https://kqris.web.id/mcp';
 
-// ===== KIOSMITU =====
+// ===== KIOSMITU (LANGSUNG KE KIOSMITU, LEWAT PROXY) =====
 const KIOS_SECRET = process.env.KIOSMITU_SECRET_KEY;
 const KIOS_PUBLIC = process.env.KIOSMITU_PUBLIC_KEY;
 const KIOS_BASE   = 'https://kiosmitu.com/api/v1';
@@ -39,7 +39,6 @@ async function callKaruhun(tool, args) {
   return await res.json();
 }
 
-// ===== KIOSMITU REQUEST =====
 async function kiosRequest(endpoint, method, payload, useSignature = false) {
   const headers = {
     'Authorization': `Bearer ${KIOS_SECRET}`,
@@ -118,7 +117,6 @@ async function kirimKeKiosMitu(order) {
   return await kiosRequest(KIOS_BELI, 'POST', payload, true);
 }
 
-// ============ PROSES 1: CEK PEMBAYARAN ============
 async function pollPayments() {
   console.log('Cek pembayaran PENDING...');
   const { data: orders, error } = await supabase
@@ -171,7 +169,6 @@ async function pollPayments() {
   }
 }
 
-// ============ PROSES 2: KIRIM KE KIOSMITU ============
 async function processPaidOrders() {
   console.log('Proses order PAID -> KiosMitu...');
   const { data: orders, error } = await supabase
@@ -203,7 +200,6 @@ async function processPaidOrders() {
   }
 }
 
-// ============ PROSES 3: CEK AKTIVASI MITRA ============
 async function pollAktivasi() {
   console.log('Cek aktivasi mitra PENDING...');
   const { data, error } = await supabase
