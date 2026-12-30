@@ -2,11 +2,11 @@ import { createClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
 import { ProxyAgent, setGlobalDispatcher } from 'undici';
 
-// ===== PROXY WEBSHARE (LANGSUNG) =====
+// ===== PROXY WEBSHARE =====
 const PROXY_USER = 'azwczdqz';
 const PROXY_PASS = 'q9p1t51a08xn';
 const PROXY_HOST = 'p.webshare.io';
-const PROXY_PORT = '80'; // ganti kalau di Proxy List port-nya beda (misal 8080)
+const PROXY_PORT = '80'; // ganti jika port di Proxy List berbeda (misal 8080)
 
 const PROXY_URL = `http://${PROXY_USER}:${PROXY_PASS}@${PROXY_HOST}:${PROXY_PORT}`;
 setGlobalDispatcher(new ProxyAgent(PROXY_URL));
@@ -17,7 +17,7 @@ const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SER
 const KARUHUN_KEY = process.env.KARUHUN_API_KEY;
 const MCP_URL = 'https://kqris.web.id/mcp';
 
-// ===== KIOSMITU (LANGSUNG KE KIOSMITU, BUKAN WORKER) =====
+// ===== KIOSMITU =====
 const KIOS_SECRET = process.env.KIOSMITU_SECRET_KEY;
 const KIOS_PUBLIC = process.env.KIOSMITU_PUBLIC_KEY;
 const KIOS_BASE   = 'https://kiosmitu.com/api/v1';
