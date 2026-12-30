@@ -9,8 +9,8 @@ const MCP_URL = 'https://kqris.web.id/mcp';
 const KIOS_SECRET = process.env.KIOSMITU_SECRET_KEY;
 const KIOS_PUBLIC = process.env.KIOSMITU_PUBLIC_KEY;
 const KIOS_BASE   = process.env.KIOSMITU_BASE_URL;
-const KIOS_BELI   = process.env.KIOSMITU_ENDPOINT_BELI || 'api/v1/api/beli2';
-const KIOS_SYNC   = process.env.KIOSMITU_ENDPOINT_SYNC || 'api/v1/api/sync';
+const KIOS_BELI   = process.env.KIOSMITU_ENDPOINT_BELI || 'api/beli2';
+const KIOS_SYNC   = process.env.KIOSMITU_ENDPOINT_SYNC || 'sync-data';
 
 async function callKaruhun(tool, args) {
   const res = await fetch(MCP_URL, {
@@ -83,9 +83,11 @@ async function resolveDenomId(serviceCode, gameId = null) {
   return null;
 }
 
+// ============ ✅ DIPERBAIKI: PAKAI order.sku (denom_id KiosMitu) ============
 async function kirimKeKiosMitu(order) {
-  const denomId = await resolveDenomId(order.product, order.game_id || null);
-  if (!denomId) return { status: false, message: `Denom tidak ditemukan: ${order.product}` };
+  const code = order.sku || order.product;  // ✅ pakai sku (denom_id), fallback product
+  const denomId = await resolveDenomId(code, order.game_id || null);
+  if (!denomId) return { status: false, message: `Denom tidak ditemukan: ${code}` };
 
   const payload = {
     denom_id: denomId,
@@ -151,7 +153,7 @@ async function pollPayments() {
   }
 }
 
-// ============ PROSES 2: KIRIM KE KIOSMITU ============
+// ============ ✅ PROSES 2: KIRIM KE KIOSMITU ============
 async function processPaidOrders() {
   console.log('Proses order PAID -> KiosMitu...');
   const { data: orders, error } = await supabase
@@ -163,7 +165,8 @@ async function processPaidOrders() {
   console.log('Total PAID:', orders.length);
 
   for (const order of orders || []) {
-    console.log('Kirim ' + order.id + ': ' + order.product + ' -> ' + order.customer_contact);
+    const code = order.sku || order.product;  // ✅ log juga sku
+    console.log('Kirim ' + order.id + ': ' + code + ' -> ' + order.customer_contact);
     try {
       const kiosRes = await kirimKeKiosMitu(order);
       console.log('  KiosMitu respons:', JSON.stringify(kiosRes).slice(0, 200));
