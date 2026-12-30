@@ -5,10 +5,11 @@ const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SER
 const KARUHUN_KEY = process.env.KARUHUN_API_KEY;
 const MCP_URL = 'https://kqris.web.id/mcp';
 
-// ===== KIOSMITU (HARDCODE WORKER) =====
+// ===== KIOSMITU (via ScraperAPI) =====
+const SCRAPER_KEY = process.env.SCRAPER_API_KEY;
 const KIOS_SECRET = process.env.KIOSMITU_SECRET_KEY;
 const KIOS_PUBLIC = process.env.KIOSMITU_PUBLIC_KEY;
-const KIOS_BASE   = 'https://yellow-cell-3123.kiosmitu-proxy.workers.dev/api/v1';
+const KIOS_BASE   = 'https://kiosmitu.com/api/v1';
 const KIOS_BELI   = process.env.KIOSMITU_ENDPOINT_BELI || 'api/beli2';
 const KIOS_SYNC   = process.env.KIOSMITU_ENDPOINT_SYNC || 'sync-data';
 
@@ -27,6 +28,32 @@ async function callKaruhun(tool, args) {
   return await res.json();
 }
 
+// ===== SCRAPERAPI FETCH =====
+async function scraperFetch(targetUrl, method, headers, body) {
+  if (!SCRAPER_KEY) throw new Error('SCRAPER_API_KEY belum diset');
+
+  // ScraperAPI menerima parameter url, method, dan header kustom
+  const params = new URLSearchParams({
+    api_key: SCRAPER_KEY,
+    url: targetUrl,
+    method: method,
+    keep_headers: 'true'
+  });
+
+  const opts = {
+    method: method,
+    headers: headers
+  };
+  if (method !== 'GET' && method !== 'HEAD') {
+    opts.body = body;
+  }
+
+  const res = await fetch(`https://api.scraperapi.com/?${params}`, opts);
+  const text = await res.text();
+  try { return JSON.parse(text); }
+  catch { return { status: false, message: 'Invalid JSON', raw: text, http_code: res.status }; }
+}
+
 async function kiosRequest(endpoint, method, payload, useSignature = false) {
   const headers = {
     'Authorization': `Bearer ${KIOS_SECRET}`,
@@ -43,18 +70,18 @@ async function kiosRequest(endpoint, method, payload, useSignature = false) {
     headers['X-Nonce'] = nonce;
     headers['X-Nonce-Hash'] = nonceHash;
   }
+
   let url = KIOS_BASE.replace(/\/+$/, '') + '/' + endpoint.replace(/^\/+/, '');
-  let opts = { method, headers };
+  let body = null;
   if (method === 'GET' && payload && Object.keys(payload).length) {
     url += '?' + new URLSearchParams(payload).toString();
   } else if (method !== 'GET') {
-    opts.body = JSON.stringify(payload || {});
+    body = JSON.stringify(payload || {});
   }
-  console.log('  [DEBUG] ' + method + ' ' + url);
-  const res = await fetch(url, opts);
-  const text = await res.text();
-  try { return JSON.parse(text); }
-  catch { return { status: false, message: 'Invalid JSON', raw: text, http_code: res.status }; }
+
+  console.log('  [DEBUG-SCRAPER] ' + method + ' ' + url);
+
+  return await scraperFetch(url, method, headers, body);
 }
 
 let denomIndexCache = null;
