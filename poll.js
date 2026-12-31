@@ -5,11 +5,10 @@ const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SER
 const KARUHUN_KEY = process.env.KARUHUN_API_KEY;
 const MCP_URL = 'https://kqris.web.id/mcp';
 
-// ===== KIOSMITU (via ScraperAPI) =====
-const SCRAPER_KEY = process.env.SCRAPER_API_KEY;
+// ===== KIOSMITU (via Cloudflared Tunnel → HP Proxy) =====
 const KIOS_SECRET = process.env.KIOSMITU_SECRET_KEY;
 const KIOS_PUBLIC = process.env.KIOSMITU_PUBLIC_KEY;
-const KIOS_BASE   = 'https://kiosmitu.com/api/v1';
+const KIOS_BASE   = 'https://betty-systems-calls-underground.trycloudflare.com/api/v1';
 const KIOS_BELI   = process.env.KIOSMITU_ENDPOINT_BELI || 'api/beli2';
 const KIOS_SYNC   = process.env.KIOSMITU_ENDPOINT_SYNC || 'sync-data';
 
@@ -28,33 +27,7 @@ async function callKaruhun(tool, args) {
   return await res.json();
 }
 
-// ===== SCRAPERAPI FETCH (DIPERBAIKI) =====
-async function scraperFetch(targetUrl, method, headers, body) {
-  if (!SCRAPER_KEY) throw new Error('SCRAPER_API_KEY belum diset');
-
-  const params = new URLSearchParams({
-    api_key: SCRAPER_KEY,
-    url: targetUrl,
-    method: method,
-    keep_headers: 'true',
-    country_code: 'id',        // ← TAMBAHAN: IP Indonesia
-    render: 'false'            // ← TAMBAHAN: tidak perlu JS render
-  });
-
-  const opts = { method: method, headers: headers };
-  if (method !== 'GET' && method !== 'HEAD') {
-    opts.body = body;
-  }
-
-  const res = await fetch(`https://api.scraperapi.com/?${params}`, opts);
-  const text = await res.text();
-  try { return JSON.parse(text); }
-  catch {
-    console.log('  [SCRAPER-RAW] status=' + res.status + ' body=' + text.slice(0, 200));
-    return { status: false, message: 'Invalid JSON', raw: text, http_code: res.status };
-  }
-}
-
+// ===== KIOSMITU REQUEST (Langsung via Tunnel — TANPA ScraperAPI) =====
 async function kiosRequest(endpoint, method, payload, useSignature = false) {
   const headers = {
     'Authorization': `Bearer ${KIOS_SECRET}`,
@@ -73,16 +46,22 @@ async function kiosRequest(endpoint, method, payload, useSignature = false) {
   }
 
   let url = KIOS_BASE.replace(/\/+$/, '') + '/' + endpoint.replace(/^\/+/, '');
-  let body = null;
+  let opts = { method, headers };
   if (method === 'GET' && payload && Object.keys(payload).length) {
     url += '?' + new URLSearchParams(payload).toString();
   } else if (method !== 'GET') {
-    body = JSON.stringify(payload || {});
+    opts.body = JSON.stringify(payload || {});
   }
 
-  console.log('  [DEBUG-SCRAPER] ' + method + ' ' + url);
+  console.log('  [DEBUG-TUNNEL] ' + method + ' ' + url);
 
-  return await scraperFetch(url, method, headers, body);
+  const res = await fetch(url, opts);
+  const text = await res.text();
+  try { return JSON.parse(text); }
+  catch {
+    console.log('  [RAW] status=' + res.status + ' body=' + text.slice(0, 200));
+    return { status: false, message: 'Invalid JSON', raw: text, http_code: res.status };
+  }
 }
 
 let denomIndexCache = null;
@@ -120,6 +99,7 @@ async function kirimKeKiosMitu(order) {
   const code = order.sku || order.product;
   const denomId = await resolveDenomId(code, order.game_id || null);
   if (!denomId) return { status: false, message: `Denom tidak ditemukan: ${code}` };
+
   const payload = {
     denom_id: denomId,
     quantity: 1,
@@ -127,6 +107,7 @@ async function kirimKeKiosMitu(order) {
     ref_id: order.id
   };
   if (order.server_id) payload.server_id = order.server_id;
+
   return await kiosRequest(KIOS_BELI, 'POST', payload, true);
 }
 
@@ -135,9 +116,13 @@ async function pollPayments() {
   const { data: orders, error } = await supabase.from('orders').select('*').ilike('status', 'pending');
   if (error) return console.error('DB Error:', error);
   console.log('Total PENDING:', orders.length);
+
   for (const order of orders || []) {
     console.log('Cek ' + order.id + ' | trx=' + order.transaction_id + ' | Rp' + order.amount);
-    if (!order.transaction_id) { console.log('  Skip: transaction_id kosong'); continue; }
+    if (!order.transaction_id) {
+      console.log('  Skip: transaction_id kosong');
+      continue;
+    }
     const result = await callKaruhun('check_payment', { token: order.transaction_id });
     let paymentStatus = 'unknown';
     try {
@@ -147,8 +132,11 @@ async function pollPayments() {
       } else if (result?.result?.status) {
         paymentStatus = String(result.result.status).toLowerCase();
       }
-    } catch (e) { console.log('  Parse error: ' + e.message); }
+    } catch (e) {
+      console.log('  Parse error: ' + e.message);
+    }
     console.log('  Status Karuhun: ' + paymentStatus);
+
     if (['paid', 'lunas', 'settlement', 'success', 'completed'].includes(paymentStatus)) {
       console.log('  LUNAS! Update Supabase -> PAID');
       await supabase.from('orders').update({ status: 'PAID', paid_at: new Date().toISOString() }).eq('id', order.id);
@@ -164,6 +152,7 @@ async function processPaidOrders() {
   const { data: orders, error } = await supabase.from('orders').select('*').ilike('status', 'paid');
   if (error) return console.error('DB Error:', error);
   console.log('Total PAID:', orders.length);
+
   for (const order of orders || []) {
     const code = order.sku || order.product;
     console.log('Kirim ' + order.id + ': ' + code + ' -> ' + order.customer_contact);
@@ -176,7 +165,9 @@ async function processPaidOrders() {
       } else {
         console.log('  GAGAL: ' + (kiosRes.message || 'unknown'));
       }
-    } catch (err) { console.error('  Exception: ' + err.message); }
+    } catch (err) {
+      console.error('  Exception: ' + err.message);
+    }
   }
 }
 
@@ -185,8 +176,12 @@ async function pollAktivasi() {
   const { data, error } = await supabase.from('transaksi_aktivasi').select('*').ilike('status', 'pending');
   if (error) return console.error('DB Error:', error);
   console.log('Total aktivasi PENDING:', data.length);
+
   for (const trx of data || []) {
-    if (!trx.transaction_id) { console.log('  Skip: transaction_id kosong'); continue; }
+    if (!trx.transaction_id) {
+      console.log('  Skip: transaction_id kosong');
+      continue;
+    }
     console.log('Cek aktivasi ' + trx.id + ' | trx=' + trx.transaction_id);
     const result = await callKaruhun('check_payment', { token: trx.transaction_id });
     let paymentStatus = 'unknown';
@@ -197,8 +192,11 @@ async function pollAktivasi() {
       } else if (result?.result?.status) {
         paymentStatus = String(result.result.status).toLowerCase();
       }
-    } catch (e) { console.log('  Parse error: ' + e.message); }
+    } catch (e) {
+      console.log('  Parse error: ' + e.message);
+    }
     console.log('  Status Karuhun: ' + paymentStatus);
+
     if (['paid', 'lunas', 'settlement', 'success', 'completed'].includes(paymentStatus)) {
       console.log('  LUNAS! Update aktivasi -> PAID');
       await supabase.from('transaksi_aktivasi').update({ status: 'PAID', paid_at: new Date().toISOString() }).eq('id', trx.id);
