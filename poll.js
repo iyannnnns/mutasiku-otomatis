@@ -5,10 +5,11 @@ const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SER
 const KARUHUN_KEY = process.env.KARUHUN_API_KEY;
 const MCP_URL = 'https://kqris.web.id/mcp';
 
-// ===== KIOSMITU (via Cloudflared Tunnel → HP Proxy) =====
+// ===== KIOSMITU =====
+const SCRAPER_KEY = process.env.SCRAPER_API_KEY;
 const KIOS_SECRET = process.env.KIOSMITU_SECRET_KEY;
 const KIOS_PUBLIC = process.env.KIOSMITU_PUBLIC_KEY;
-const KIOS_BASE   = 'https://betty-systems-calls-underground.trycloudflare.com/api/v1';
+const KIOS_BASE   = 'https://kiosmitu.com/api/v1';
 const KIOS_BELI   = process.env.KIOSMITU_ENDPOINT_BELI || 'api/beli2';
 const KIOS_SYNC   = process.env.KIOSMITU_ENDPOINT_SYNC || 'sync-data';
 
@@ -27,8 +28,38 @@ async function callKaruhun(tool, args) {
   return await res.json();
 }
 
-// ===== KIOSMITU REQUEST (Langsung via Tunnel — TANPA ScraperAPI) =====
-async function kiosRequest(endpoint, method, payload, useSignature = false) {
+// ===== SCRAPERAPI FETCH =====
+async function scraperFetch(targetUrl, method, headers, body, premium = false) {
+  if (!SCRAPER_KEY) throw new Error('SCRAPER_API_KEY belum diset');
+
+  const params = new URLSearchParams({
+    api_key: SCRAPER_KEY,
+    url: targetUrl,
+    method: method,
+    keep_headers: 'true',
+    country_code: 'id',
+    render: 'false'
+  });
+
+  if (premium) {
+    params.set('premium', 'true');
+  }
+
+  const opts = { method: method, headers: headers };
+  if (method !== 'GET' && method !== 'HEAD') {
+    opts.body = body;
+  }
+
+  const res = await fetch(`https://api.scraperapi.com/?${params}`, opts);
+  const text = await res.text();
+  try { return JSON.parse(text); }
+  catch {
+    console.log('  [SCRAPER-RAW] status=' + res.status + ' body=' + text.slice(0, 200));
+    return { status: false, message: 'Invalid JSON', raw: text, http_code: res.status };
+  }
+}
+
+async function kiosRequest(endpoint, method, payload, useSignature = false, premium = false) {
   const headers = {
     'Authorization': `Bearer ${KIOS_SECRET}`,
     'Accept': 'application/json, text/plain, */*',
@@ -46,29 +77,23 @@ async function kiosRequest(endpoint, method, payload, useSignature = false) {
   }
 
   let url = KIOS_BASE.replace(/\/+$/, '') + '/' + endpoint.replace(/^\/+/, '');
-  let opts = { method, headers };
+  let body = null;
   if (method === 'GET' && payload && Object.keys(payload).length) {
     url += '?' + new URLSearchParams(payload).toString();
   } else if (method !== 'GET') {
-    opts.body = JSON.stringify(payload || {});
+    body = JSON.stringify(payload || {});
   }
 
-  console.log('  [DEBUG-TUNNEL] ' + method + ' ' + url);
+  console.log('  [DEBUG-SCRAPER] ' + method + ' ' + url + (premium ? ' (premium)' : ''));
 
-  const res = await fetch(url, opts);
-  const text = await res.text();
-  try { return JSON.parse(text); }
-  catch {
-    console.log('  [RAW] status=' + res.status + ' body=' + text.slice(0, 200));
-    return { status: false, message: 'Invalid JSON', raw: text, http_code: res.status };
-  }
+  return await scraperFetch(url, method, headers, body, premium);
 }
 
 let denomIndexCache = null;
 
 async function getDenomIndex() {
   if (denomIndexCache) return denomIndexCache;
-  const res = await kiosRequest(KIOS_SYNC, 'POST', {}, true);
+  const res = await kiosRequest(KIOS_SYNC, 'POST', {}, true, false);
   const denoms = res?.data?.denoms || [];
   console.log('  [SYNC] Total denoms dari KiosMitu:', denoms.length);
   const index = {};
@@ -108,7 +133,7 @@ async function kirimKeKiosMitu(order) {
   };
   if (order.server_id) payload.server_id = order.server_id;
 
-  return await kiosRequest(KIOS_BELI, 'POST', payload, true);
+  return await kiosRequest(KIOS_BELI, 'POST', payload, true, true);
 }
 
 async function pollPayments() {
