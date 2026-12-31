@@ -1,124 +1,97 @@
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
 
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
-const KARUHUN_KEY = process.env.KARUHUN_API_KEY;
-const MCP_URL = 'https://kqris.web.id/mcp';
-
-const KIOS_SECRET = process.env.KIOSMITU_SECRET_KEY;
-const KIOS_PUBLIC = process.env.KIOSMITU_PUBLIC_KEY;
-const KIOS_BASE = process.env.KIOSMITU_BASE_URL;
-const KIOS_BELI = process.env.KIOSMITU_ENDPOINT_BELI || 'api/beli2';
-const KIOS_SYNC = process.env.KIOSMITU_ENDPOINT_SYNC || 'sync-data';
-
+const env = process.env;
+const supabase = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_KEY);
+const KIOS_BASE = 'https://kiosmitu.com/api/v1';
 const LUNAS = ['paid', 'lunas', 'settlement', 'success', 'completed'];
 const BATAL = ['expired', 'cancelled', 'canceled', 'failed', 'gagal'];
 
+// ===== KARUHUN =====
 async function cekStatus(token) {
   try {
-    const res = await fetch(MCP_URL, {
+    const res = await fetch('https://kqris.web.id/mcp', {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${KARUHUN_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0', id: 1, method: 'tools/call',
-        params: { name: 'check_payment', arguments: { token } }
-      })
+      headers: { Authorization: `Bearer ${env.KARUHUN_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name: 'check_payment', arguments: { token } } })
     });
     const json = await res.json();
     const text = json?.result?.content?.[0]?.text;
     const data = text ? JSON.parse(text) : json?.result;
     return String(data?.status || data?.payment_status || data?.state || 'unknown').toLowerCase();
   } catch (e) {
-    console.log('  Gagal cek Karuhun: ' + e.message);
+    console.log('Gagal cek Karuhun:', e.message);
     return 'unknown';
   }
 }
 
-async function kiosRequest(endpoint, method, payload) {
+// ===== KIOSMITU =====
+async function kiosPost(path, body) {
   const nonce = String(Math.floor(Date.now() / 1000));
-  const headers = {
-    'Authorization': `Bearer ${KIOS_SECRET}`,
-    'Accept': 'application/json',
-    'Content-Type': 'application/json',
-    'X-Nonce': nonce,
-    'X-Nonce-Hash': crypto.createHash('sha256').update(nonce + ':' + KIOS_PUBLIC).digest('hex')
-  };
-  const url = KIOS_BASE.replace(/\/+$/, '') + '/' + endpoint.replace(/^\/+/, '');
-  const res = await fetch(url, { method, headers, body: JSON.stringify(payload || {}) });
+  const hash = crypto.createHash('sha256')
+    .update(`${nonce}:${env.KIOSMITU_PUBLIC_KEY}`).digest('hex');
+  const res = await fetch(`${KIOS_BASE}/${path}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.KIOSMITU_SECRET_KEY}`,
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-Nonce': nonce,
+      'X-Nonce-Hash': hash
+    },
+    body: body ? JSON.stringify(body) : undefined
+  });
   const text = await res.text();
   if (text.includes('Just a moment')) {
     throw Object.assign(new Error('Diblokir Cloudflare'), { blokir: true });
   }
-  try { return JSON.parse(text); }
-  catch { return { status: false, message: 'Invalid JSON (HTTP ' + res.status + ')' }; }
+  if (res.status >= 500) throw new Error('Server error ' + res.status);
+  return JSON.parse(text);
 }
 
-let denomIndexCache = null;
+let denoms;
 
-async function getDenomIndex() {
-  if (denomIndexCache) return denomIndexCache;
-  const res = await kiosRequest(KIOS_SYNC, 'POST', {});
-  const denoms = res?.data?.denoms || [];
-  if (!denoms.length) throw new Error('Sync denom gagal: ' + res?.message);
-  const index = {};
-  for (const d of denoms) {
-    if (!d.id) continue;
-    if (d.mitu_code) index[String(d.mitu_code).toLowerCase()] = d.id;
-    if (d.itemku_code) index[String(d.itemku_code).toLowerCase()] = d.id;
-    if (d.name && d.game_id) index[`${String(d.name).toLowerCase()}|game:${d.game_id}`] = d.id;
+async function cariDenom(order) {
+  const code = String(order.sku || order.product || '').trim().toLowerCase();
+  if (!code) throw new Error('SKU kosong');
+  if (/^\d+$/.test(code)) return Number(code); // angka = denom_id
+
+  if (!denoms) {
+    const res = await kiosPost('sync-data');
+    if (!res?.data?.denoms) throw new Error('Sync gagal: ' + (res.message || res.error));
+    denoms = res.data.denoms;
   }
-  return (denomIndexCache = index);
+  const sama = v => String(v ?? '').toLowerCase() === code;
+  const d = denoms.find(x => sama(x.mitu_code) || sama(x.itemku_code)
+    || (sama(x.name) && x.game_id == order.game_id));
+  if (!d) throw new Error('Denom tidak ditemukan: ' + code);
+  return d.id;
 }
 
-async function resolveDenomId(code, gameId) {
-  const needle = String(code).trim().toLowerCase();
-  const idx = await getDenomIndex();
-  return idx[needle]
-    || idx[`${needle}|game:${gameId}`]
-    || Object.values(idx).find(id => String(id) === needle)
-    || null;
-}
-
-async function kirimKeKiosMitu(order) {
-  let denomId;
-  try {
-    const code = order.sku || order.product;
-    if (!code) throw new Error('SKU kosong');
-    denomId = await resolveDenomId(code, order.game_id);
-    if (!denomId) throw new Error('Denom tidak ditemukan: ' + code);
-  } catch (e) {
-    return { belumDikirim: true, blokir: e.blokir, message: e.message };
-  }
-  const payload = { denom_id: denomId, quantity: 1, target_id: order.customer_contact, ref_id: order.id };
-  if (order.server_id) payload.server_id = order.server_id;
-  return kiosRequest(KIOS_BELI, 'POST', payload);
-}
-
+// ===== SUPABASE =====
 async function update(table, values, column, value) {
   const { error } = await supabase.from(table).update(values).eq(column, value);
-  if (error) console.error('  DB Error:', error.message);
+  if (error) console.log('DB Error:', error.message);
   return !error;
 }
 
 async function ambil(table, status) {
   const { data, error } = await supabase.from(table).select('*').ilike('status', status);
-  if (error) console.error('DB Error:', error.message);
+  if (error) console.log('DB Error:', error.message);
+  console.log(`${table} ${status}:`, data?.length ?? 0);
   return data || [];
 }
 
-// PROSES 1: CEK PEMBAYARAN
+// ===== PROSES 1: CEK PEMBAYARAN =====
 async function pollPayments() {
-  const orders = await ambil('orders', 'pending');
-  console.log('Total PENDING:', orders.length);
-
-  for (const order of orders) {
+  for (const order of await ambil('orders', 'pending')) {
     if (!order.transaction_id) {
-      console.log(order.id, 'Skip: transaction_id kosong');
+      console.log(order.id, 'transaction_id kosong');
       continue;
     }
     const status = await cekStatus(order.transaction_id);
-    console.log(order.id, 'Status Karuhun:', status);
-
+    console.log(order.id, status);
     if (LUNAS.includes(status)) {
       await update('orders', { status: 'PAID', paid_at: new Date().toISOString() }, 'id', order.id);
     } else if (BATAL.includes(status)) {
@@ -127,30 +100,34 @@ async function pollPayments() {
   }
 }
 
-// PROSES 2: KIRIM KE KIOSMITU
+// ===== PROSES 2: KIRIM ORDER =====
 async function processPaidOrders() {
-  const orders = await ambil('orders', 'paid');
-  console.log('Total PAID:', orders.length);
-
-  for (const order of orders) {
-    // Tandai dulu agar tidak terkirim dua kali
+  for (const order of await ambil('orders', 'paid')) {
     const { data: tanda, error } = await supabase.from('orders')
       .update({ status: 'PROCESSING' })
-      .eq('id', order.id).eq('status', order.status)
-      .select();
-    if (error) { console.error('  DB Error:', error.message); continue; }
-    if (!tanda.length) continue;
+      .eq('id', order.id).eq('status', order.status).select();
+    if (error) console.log('DB Error:', error.message);
+    if (!tanda?.length) continue;
 
-    let status = 'CEK_MANUAL';
+    let status = 'PAID';
+    let terkirim = false;
     let blokir = false;
     try {
-      const r = await kirimKeKiosMitu(order);
-      if (r.status === true || r.status === 'success') status = 'PROCESSED';
-      else if (r.belumDikirim) status = 'PAID';
-      blokir = r.blokir;
-      console.log(order.id, status, r.message || '');
+      const payload = {
+        denom_id: await cariDenom(order),
+        quantity: 1,
+        target_id: String(order.customer_contact),
+        ref_id: String(order.id)
+      };
+      if (order.server_id) payload.server_id = String(order.server_id);
+
+      terkirim = true;
+      const r = await kiosPost('api/beli2', payload);
+      if (r.status === 'success') status = 'PROCESSED';
+      console.log(order.id, status, r.message || r.error, 'trxid:', r.trxid ?? '-');
     } catch (e) {
-      if (e.blokir) { status = 'PAID'; blokir = true; }
+      blokir = e.blokir;
+      if (terkirim && !blokir) status = 'CEK_MANUAL';
       console.log(order.id, status, e.message);
     }
     await update('orders', { status }, 'id', order.id);
@@ -158,16 +135,11 @@ async function processPaidOrders() {
   }
 }
 
-// PROSES 3: CEK AKTIVASI MITRA
+// ===== PROSES 3: AKTIVASI MITRA =====
 async function pollAktivasi() {
-  const list = await ambil('transaksi_aktivasi', 'pending');
-  console.log('Total aktivasi PENDING:', list.length);
-
-  for (const trx of list) {
+  for (const trx of await ambil('transaksi_aktivasi', 'pending')) {
     if (!trx.transaction_id) continue;
     const status = await cekStatus(trx.transaction_id);
-    console.log(trx.id, 'Status Karuhun:', status);
-
     if (LUNAS.includes(status)) {
       const now = new Date().toISOString();
       const ok = await update('mitra', { status_aktivasi: 'ACTIVE', aktivasi_dibayar_at: now }, 'user_id', trx.mitra_id)
@@ -179,11 +151,7 @@ async function pollAktivasi() {
   }
 }
 
-async function main() {
-  await pollPayments();
-  await processPaidOrders();
-  await pollAktivasi();
-  console.log('Selesai.');
-}
-
-main().catch(console.error);
+await pollPayments();
+await processPaidOrders();
+await pollAktivasi();
+console.log('Selesai.');
